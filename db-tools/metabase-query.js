@@ -20,6 +20,29 @@
 // ---------------------------------------------------------------------------
 'use strict';
 
+// Local convenience: manual runs on the Mac need no env setup — when no
+// Metabase credentials are in the environment, pull METABASE_* from the
+// shared key file ~/Documents/.metabase.env (chmod 600; see the brain note
+// "Work General"). CI is untouched: secrets are already in the env there,
+// and a missing file is silently ignored.
+(function loadCentralEnv() {
+    if (process.env.METABASE_API_KEY || process.env.METABASE_SESSION) return;
+    try {
+        const fs = require('fs');
+        const path = require('path');
+        const file = process.env.METABASE_ENV_FILE
+            || path.join(process.env.HOME || process.env.USERPROFILE || '', 'Documents', '.metabase.env');
+        for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+            const t = line.trim();
+            if (!t || t.startsWith('#')) continue;
+            const i = t.indexOf('=');
+            if (i < 1) continue;
+            const k = t.slice(0, i).trim();
+            if (k.startsWith('METABASE_') && !(k in process.env)) process.env[k] = t.slice(i + 1).trim();
+        }
+    } catch { /* no central file — fine, env or .env must provide the values */ }
+})();
+
 function useMetabase() {
     return !!(process.env.METABASE_URL && (process.env.METABASE_API_KEY || process.env.METABASE_SESSION));
 }
