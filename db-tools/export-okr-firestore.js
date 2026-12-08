@@ -25,6 +25,10 @@
 require('dotenv').config();
 const { Client } = require('pg');
 const admin = require('firebase-admin');
+// Metabase mode (2026-12-08): direct Redshift from GitHub runners was cut off
+// 2026-12-02. With METABASE_URL + METABASE_API_KEY set, the same SQL runs
+// through Metabase's /api/dataset/csv instead. The pg path stays as fallback.
+const { useMetabase, runQueryMetabase } = require('./metabase-query');
 
 const SOURCE_TABLE = 'th_datamart.fm_fairdee_okr_2026';
 const DOC_COLLECTION = 'okr_data';
@@ -51,8 +55,14 @@ const pgCfg = {
 };
 
 function requireEnv() {
-    const miss = ['PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].filter(k => !process.env[k]);
-    if (miss.length) { console.error('Missing Redshift env: ' + miss.join(', ')); process.exit(1); }
+    if (!useMetabase()) {
+        const miss = ['PGHOST', 'PGDATABASE', 'PGUSER', 'PGPASSWORD'].filter(k => !process.env[k]);
+        if (miss.length) {
+            console.error('Missing Redshift env: ' + miss.join(', ') +
+                ' (or set METABASE_URL + METABASE_API_KEY for Metabase mode)');
+            process.exit(1);
+        }
+    }
     if (!process.env.FIRESTORE_SA_JSON && !process.env.GOOGLE_APPLICATION_CREDENTIALS) {
         console.error('Missing Firestore creds: set FIRESTORE_SA_JSON or GOOGLE_APPLICATION_CREDENTIALS.');
         process.exit(1);
@@ -80,9 +90,7 @@ function toStringRow(row) {
     return out;
 }
 
-async function main() {
-    requireEnv();
-
+async function queryRedshift() {
     const client = new Client(pgCfg);
     try {
         await client.connect();
@@ -90,20 +98,30 @@ async function main() {
         console.error('Redshift connection failed: ' + e.message);
         process.exit(1);
     }
+    try {
+        return (await client.query(SQL)).rows;
+    } finally {
+        await client.end();
+    }
+}
+
+async function main() {
+    requireEnv();
 
     let rows, months;
     try {
-        console.log(`Querying ${SOURCE_TABLE} ...`);
-        const res = await client.query(SQL);
-        rows = res.rows.map(toStringRow);
+        console.log(`Querying ${SOURCE_TABLE} via ${useMetabase() ? 'Metabase' : 'Redshift'} ...`);
+        // Every value is stringified by toStringRow either way, and the only
+        // column inspected downstream (monthly_baseline_month) is TO_CHAR'd to
+        // YYYY-MM-DD in the SQL itself — so pg's typed values and Metabase's
+        // all-string CSV land identically.
+        const raw = useMetabase() ? await runQueryMetabase(SQL) : await queryRedshift();
+        rows = raw.map(toStringRow);
         months = Array.from(new Set(rows.map(r => r.monthly_baseline_month).filter(Boolean))).sort();
         if (!rows.length) throw new Error('0 rows returned — refusing to overwrite with empty data');
     } catch (e) {
         console.error('Query failed: ' + e.message);
-        await client.end();
         process.exit(1);
-    } finally {
-        await client.end();
     }
 
     const fsdb = initFirestore();

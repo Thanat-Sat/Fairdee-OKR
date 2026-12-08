@@ -33,7 +33,11 @@ jobs:
       - name: Mirror Redshift -> Firestore
         working-directory: db-tools
         env:
-          # Redshift (read)
+          # Metabase (read) — direct Redshift from runners was cut off 2026-12-02
+          METABASE_URL: ${{ vars.METABASE_URL || 'https://fairdee-metabase.qoala.app' }}
+          METABASE_API_KEY: ${{ secrets.METABASE_API_KEY }}
+          METABASE_DB_ID: ${{ vars.METABASE_DB_ID || '14' }}
+          # Redshift (read) — kept as fallback; unused while Metabase env is set
           PGHOST: ${{ secrets.PGHOST }}
           PGPORT: ${{ secrets.PGPORT }}
           PGDATABASE: ${{ secrets.PGDATABASE }}
@@ -43,3 +47,10 @@ jobs:
           # Firestore (write) — service account for the fairdee-monthly-metr project
           FIRESTORE_SA_JSON: ${{ secrets.FIRESTORE_SA_JSON }}
         run: node export-okr-firestore.js
+
+      - name: Alert Google Chat on failure
+        if: failure()
+        run: |
+          curl -s -X POST -H 'Content-Type: application/json' \
+            -d "{\"text\":\"🔴 ${{ github.repository }} refresh failed — https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            "${{ secrets.GG_CHAT_WEBHOOK }}"
